@@ -119,6 +119,7 @@ namespace UnityEditor.U2D.PSD
         // If true, the importer will find layers and groups named with "OUT_*" and import them as separate textures.
         [SerializeField] public bool m_separateOutLayers = false;
         [SerializeField] public bool m_importTextureSet = false;
+        [SerializeField] public bool m_padTextureSetToPowerOfTwo = false;
 
         void ISerializationCallbackReceiver.OnBeforeSerialize() { }
 

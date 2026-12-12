@@ -19,7 +19,7 @@ namespace Unity.Psd
         [Serializable]
         public struct Layer
         {
-            /// <summary>Bounds of this sub layer within the broader document. In pixels. 0..size</summary>
+            /// <summary>Bounds of this layer in document pixels, y up, with the origin at the document's bottom-left corner. May extend past the document's width and height.</summary>
             public Rect DocumentRect;
 
             /// <summary>The texture data for this sub layer.</summary>

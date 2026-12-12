@@ -52,6 +52,7 @@ namespace UnityEditor.U2D.PSD
         SerializedProperty m_IsReadable;
         SerializedProperty m_importTextureSet;
         SerializedProperty m_separateOutLayers;
+        SerializedProperty m_padTextureSetToPowerOfTwo;
         SerializedProperty m_sRGBTexture;
         SerializedProperty m_AlphaSource;
         SerializedProperty m_Swizzle;
@@ -155,6 +156,7 @@ namespace UnityEditor.U2D.PSD
             m_SpriteSizeExpand = serializedObject.FindProperty("m_SpriteSizeExpand");
             m_Pipeline = serializedObject.FindProperty("m_Pipeline");
             m_separateOutLayers = serializedObject.FindProperty("m_separateOutLayers");
+            m_padTextureSetToPowerOfTwo = serializedObject.FindProperty("m_padTextureSetToPowerOfTwo");
             m_importTextureSet = serializedObject.FindProperty("m_importTextureSet");
 
             SerializedProperty textureImporterSettingsSP = serializedObject.FindProperty("m_TextureImporterSettings");
@@ -1170,6 +1172,7 @@ namespace UnityEditor.U2D.PSD
                 if (m_importTextureSet.boolValue)
                 {
                     EditorGUILayout.PropertyField(m_separateOutLayers, styles.separateOutLayers);
+                    EditorGUILayout.PropertyField(m_padTextureSetToPowerOfTwo, styles.padTextureSetToPowerOfTwo);
                 }
             }
         }
@@ -1676,6 +1679,8 @@ namespace UnityEditor.U2D.PSD
                 "If true, the importer will generate a TextureSet asset rather than a normal Texture2d. See OUT settings.");
             public readonly GUIContent separateOutLayers = new GUIContent("Extract OUT_* Layers",
                 "If true, the importer will find layers and groups named with 'OUT_ *' and import them as separate textures in the texture set.");
+            public readonly GUIContent padTextureSetToPowerOfTwo = new GUIContent("Pad To Power Of Two",
+                "If true, the importer pads each texture of the set with transparent texels to power-of-two width and height. The document stays in the bottom-left corner. Each layer's DocumentRect covers the padded texture.");
 
             private readonly GUIContent textureShape2D = new GUIContent("2D, Texture is 2D.");
             private readonly GUIContent textureShapeCube = new GUIContent("Cube", "Texture is a Cubemap.");

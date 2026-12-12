@@ -22,22 +22,35 @@ namespace UnityEditor.U2D.PSD
             textureSet.name = Path.GetFileNameWithoutExtension(ctx.assetPath);
             ctx.AddObjectToAsset("Main", textureSet);
             ctx.SetMainObject(textureSet);
-            
+
+            Vector2Int documentSize = new Vector2Int(doc.width, doc.height);
+            Vector2Int textureSize = m_padTextureSetToPowerOfTwo
+                ? new Vector2Int(Mathf.NextPowerOfTwo(doc.width), Mathf.NextPowerOfTwo(doc.height))
+                : documentSize;
+            Rect layerDocumentRect = new Rect(0, 0, textureSize.x, textureSize.y);
+            SpriteMetaData[] spriteMetaData = { new SpriteMetaData { rect = new Rect(0, 0, textureSize.x, textureSize.y) } };
+
             // If we're not separating out layers, just flatten all.
             if (!m_separateOutLayers)
             {
-                using (PSDImportOutput flattened = ImportFlattenImage(doc, ctx, this))
+                NativeArray<Color32> flattenedImage = new NativeArray<Color32>(doc.width * doc.height, Allocator.Persistent);
+                try
                 {
-                    Texture2D flattenedTexture = flattened.textureGenerationOutput.GetTexture(ctx, this);
-                    Texture2D flattenedThumbNail = flattened.textureGenerationOutput.GetThumbnail(ctx, this);
-                    textureSet.Layers.Add(new TextureSet.Layer()
+                    FlattenImageTask.Execute(m_ExtractData, ref flattenedImage, m_ImportHiddenLayers, documentSize);
+                    flattenedImage = PadImageToSize(flattenedImage, documentSize, textureSize);
+                    var textureWrapper = new ImportTextureWrapper(textureSize.x, textureSize.y, flattenedImage, spriteMetaData);
+                    Texture2D flattenedTexture = textureWrapper.GetTexture(ctx, this);
+                    Texture2D flattenedThumbnail = textureWrapper.GetThumbnail(ctx, this);
+                    if (flattenedTexture == null)
                     {
-                        // DocumentRect = new Rect(rect.X, doc.height - rect.Y - rect.Height, rect.Width, rect.Height),
-                        DocumentRect = new Rect(0,0,doc.width, doc.height),
-                        Texture = flattenedTexture,
-                    });
-                    flattenedTexture.name = textureSet.name;
-                    ctx.AddObjectToAsset(textureSet.name, flattenedTexture, flattenedThumbNail);
+                        throw new Exception("Failed to import the flattened texture of Photoshop document: " + ctx.assetPath);
+                    }
+                    AddTextureSetLayer(ctx, textureSet.Layers, layerDocumentRect, textureSet.name, flattenedTexture, flattenedThumbnail);
+                }
+                finally
+                {
+                    if (flattenedImage.IsCreated)
+                        flattenedImage.Dispose();
                 }
                 return;
             }
@@ -52,34 +65,26 @@ namespace UnityEditor.U2D.PSD
 
                 try
                 {
-                    int width;
-                    int height;
-                    Rectangle rect;
                     if (layerData.bitmapLayer.IsGroup)
                     {
                         // For a group, flatten it into a single image
-                        rect = GetFlattenedImageBounds(layerData.children, false);
-                        width = doc.width;
-                        height = doc.height;
-                        imageData = new NativeArray<Color32>(width * height, Allocator.Persistent);
-                        FlattenImageTask.Execute(layerData.children, ref imageData, m_ImportHiddenLayers, new Vector2Int(width, height));
+                        imageData = new NativeArray<Color32>(doc.width * doc.height, Allocator.Persistent);
+                        FlattenImageTask.Execute(layerData.children, ref imageData, m_ImportHiddenLayers, documentSize);
                     }
                     else
                     {
                         // For a single layer, just use its texture data
                         var layer = layerData.bitmapLayer;
-                        width = doc.width;
-                        height = doc.height;
-                        rect = layerData.bitmapLayer.documentRect;
                         if (layer.Surface.color.IsCreated && layer.Surface.color.Length > 0)
                         {
-                            imageData = new NativeArray<Color32>(width * height, Allocator.Persistent);
-                            FlattenImageTask.Execute(new []{ layerData }, ref imageData, m_ImportHiddenLayers, new Vector2Int(width, height));
+                            imageData = new NativeArray<Color32>(doc.width * doc.height, Allocator.Persistent);
+                            FlattenImageTask.Execute(new []{ layerData }, ref imageData, m_ImportHiddenLayers, documentSize);
                         }
                     }
 
                     if (imageData.IsCreated && imageData.Length > 0)
                     {
+                        imageData = PadImageToSize(imageData, documentSize, textureSize);
                         string textureName;
                         if (layerType == "OUT")
                         {
@@ -123,18 +128,15 @@ namespace UnityEditor.U2D.PSD
                             throw new Exception($"Unknown export layer type: {layerType}");
                         }
                         layerNames.Add(textureName);
-                        
-                        // Use a simplified sprite metadata for texture generation
-                        SpriteMetaData[] spriteMetaData = { new SpriteMetaData { rect = new Rect(0, 0, width, height) } };
-                        
+
                         // Generate the texture using the existing pipeline
                         Texture2D texture;
-                        Texture2D thumbNail;
+                        Texture2D thumbnail;
                         if (layerType == "OUT")
                         {
-                            var textureWrapper = new ImportTextureWrapper(width, height, imageData, spriteMetaData);
+                            var textureWrapper = new ImportTextureWrapper(textureSize.x, textureSize.y, imageData, spriteMetaData);
                             texture = textureWrapper.GetTexture(ctx, this);
-                            thumbNail = textureWrapper.GetThumbnail(ctx, this);
+                            thumbnail = textureWrapper.GetThumbnail(ctx, this);
                         } else if (layerType == "MASK")
                         {
                             TextureImporterPlatformSettings platformSettings = TextureImporterUtilities.GetPlatformTextureSettings(ctx.selectedBuildTarget, in m_PlatformSettings);
@@ -149,36 +151,24 @@ namespace UnityEditor.U2D.PSD
                             TextureMipmapSettings textureMipmapSettings = m_TextureImporterSettings.ExtractTextureMipmapSettings();
                             TextureCubemapSettings textureCubemapSettings = m_TextureImporterSettings.ExtractTextureCubemapSettings();
                             TextureWrapSettings textureWrapSettings = m_TextureImporterSettings.ExtractTextureWrapSettings();
-                            TextureGenerationOutput maskOutput = TextureGeneratorHelper.GenerateTextureSingleChannel(imageData, width, height,
+                            TextureGenerationOutput maskOutput = TextureGeneratorHelper.GenerateTextureSingleChannel(imageData, textureSize.x, textureSize.y,
                                 textureSettings, platformSettings, textureAlphaSettings, textureMipmapSettings,
                                 textureCubemapSettings, textureWrapSettings);
                             texture = maskOutput.texture;
-                            thumbNail = maskOutput.thumbNail;
+                            thumbnail = maskOutput.thumbNail;
                         }
                         else
                         {
                             throw new Exception("Unknown export layer type: " + layerType);
                         }
 
-                        if (texture != null)
-                        {
-                            // Add the generated texture as a sub-asset
-                            texture.name = textureName;
-
-                            List<TextureSet.Layer> texList = layerType == "OUT" ? textureSet.Layers : textureSet.Masks;
-
-                            texList.Add(new TextureSet.Layer()
-                            {
-                                // DocumentRect = new Rect(rect.X, doc.height - rect.Y - rect.Height, rect.Width, rect.Height),
-                                DocumentRect = new Rect(0,0,doc.width, doc.height),
-                                Texture = texture,
-                            });
-                            ctx.AddObjectToAsset(textureName, texture, thumbNail);
-                        }
-                        else
+                        if (texture == null)
                         {
                             throw new Exception("Failed to import texture for photoshop layer: " + layerData.bitmapLayer.Name);
                         }
+
+                        List<TextureSet.Layer> destinationLayers = layerType == "OUT" ? textureSet.Layers : textureSet.Masks;
+                        AddTextureSetLayer(ctx, destinationLayers, layerDocumentRect, textureName, texture, thumbnail);
                     }
                 }
                 finally
@@ -187,6 +177,34 @@ namespace UnityEditor.U2D.PSD
                         imageData.Dispose();
                 }
             }
+        }
+
+        static NativeArray<Color32> PadImageToSize(NativeArray<Color32> image, Vector2Int imageSize, Vector2Int paddedSize)
+        {
+            if (imageSize == paddedSize)
+            {
+                return image;
+            }
+
+            var padded = new NativeArray<Color32>(paddedSize.x * paddedSize.y, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            for (int row = 0; row < imageSize.y; row++)
+            {
+                NativeArray<Color32>.Copy(image, row * imageSize.x, padded, row * paddedSize.x, imageSize.x);
+            }
+            image.Dispose();
+            return padded;
+        }
+
+        static void AddTextureSetLayer(AssetImportContext ctx, List<TextureSet.Layer> destinationLayers, Rect documentRect, string textureName,
+            Texture2D texture, Texture2D thumbnail)
+        {
+            texture.name = textureName;
+            destinationLayers.Add(new TextureSet.Layer()
+            {
+                DocumentRect = documentRect,
+                Texture = texture,
+            });
+            ctx.AddObjectToAsset(textureName, texture, thumbnail);
         }
 
         // Helper method to recursively find layers/groups with the "OUT_" or "MASK_" prefix
@@ -213,63 +231,6 @@ namespace UnityEditor.U2D.PSD
                 }
             }
             return exportableLayers;
-        }
-        
-        /// <summary>
-        /// Calculates the combined bounding box of all layers that would be flattened.
-        /// </summary>
-        /// <param name="layers">The layer data to process.</param>
-        /// <param name="importHiddenLayers">Should hidden layers be included in the calculation?</param>
-        /// <returns>A Rectangle representing the union of all visible layer bounds.</returns>
-        internal static Rectangle GetFlattenedImageBounds(PSDExtractLayerData[] layers, bool importHiddenLayers)
-        {
-            var visibleLayers = new List<PSDExtractLayerData>();
-            CollectVisibleLayers(layers, importHiddenLayers, ref visibleLayers);
-
-            if (visibleLayers.Count == 0)
-            {
-                return Rectangle.Empty;
-            }
-
-            // Start with the bounds of the first visible layer
-            Rectangle mergedRect = visibleLayers[0].bitmapLayer.documentRect;
-
-            // Union the bounds of all other visible layers
-            for (int i = 1; i < visibleLayers.Count; i++)
-            {
-                mergedRect = Rectangle.Union(mergedRect, visibleLayers[i].bitmapLayer.documentRect);
-            }
-
-            return mergedRect;
-        }
-
-        /// <summary>
-        /// Recursively collects all non-group layers that are visible and would be part of the flatten operation.
-        /// </summary>
-        private static void CollectVisibleLayers(PSDExtractLayerData[] layers, bool importHiddenLayers, ref List<PSDExtractLayerData> visibleLayers)
-        {
-            foreach (var layer in layers)
-            {
-                // A layer is processed if it's visible (or if we import hidden ones) and if its import setting is true.
-                if ((layer.bitmapLayer.Visible || importHiddenLayers) && layer.importSetting.importLayer)
-                {
-                    if (layer.bitmapLayer.IsGroup)
-                    {
-                        if (layer.children != null)
-                        {
-                            CollectVisibleLayers(layer.children, importHiddenLayers, ref visibleLayers);
-                        }
-                    }
-                    else
-                    {
-                        // Only add actual pixel layers to the list for bounds calculation
-                        if (layer.bitmapLayer.Surface != null)
-                        {
-                            visibleLayers.Add(layer);
-                        }
-                    }
-                }
-            }
         }
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using PDNWrapper;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using Unity.Collections;
 using Unity.Psd;
 using UnityEditor.AssetImporters;
@@ -29,6 +30,7 @@ namespace UnityEditor.U2D.PSD
                 : documentSize;
             Rect layerDocumentRect = new Rect(0, 0, textureSize.x, textureSize.y);
             SpriteMetaData[] spriteMetaData = { new SpriteMetaData { rect = new Rect(0, 0, textureSize.x, textureSize.y) } };
+            var generatedTextures = new List<GeneratedTexture>();
 
             // If we're not separating out layers, just flatten all.
             if (!m_separateOutLayers)
@@ -45,13 +47,19 @@ namespace UnityEditor.U2D.PSD
                     {
                         throw new Exception("Failed to import the flattened texture of Photoshop document: " + ctx.assetPath);
                     }
-                    AddTextureSetLayer(ctx, textureSet.Layers, layerDocumentRect, textureSet.name, flattenedTexture, flattenedThumbnail);
+                    generatedTextures.Add(new GeneratedTexture(textureSet.Layers, textureSet.name, flattenedTexture, flattenedThumbnail));
+                    if (!ValidateTextureSetSize(ctx, generatedTextures))
+                    {
+                        DestroyGeneratedTextures(generatedTextures);
+                        return;
+                    }
                 }
                 finally
                 {
                     if (flattenedImage.IsCreated)
                         flattenedImage.Dispose();
                 }
+                AddGeneratedTexturesToTextureSet(ctx, generatedTextures, layerDocumentRect);
                 return;
             }
 
@@ -168,7 +176,12 @@ namespace UnityEditor.U2D.PSD
                         }
 
                         List<TextureSet.Layer> destinationLayers = layerType == "OUT" ? textureSet.Layers : textureSet.Masks;
-                        AddTextureSetLayer(ctx, destinationLayers, layerDocumentRect, textureName, texture, thumbnail);
+                        generatedTextures.Add(new GeneratedTexture(destinationLayers, textureName, texture, thumbnail));
+                        if (!ValidateTextureSetSize(ctx, generatedTextures))
+                        {
+                            DestroyGeneratedTextures(generatedTextures);
+                            return;
+                        }
                     }
                 }
                 finally
@@ -177,7 +190,11 @@ namespace UnityEditor.U2D.PSD
                         imageData.Dispose();
                 }
             }
+
+            AddGeneratedTexturesToTextureSet(ctx, generatedTextures, layerDocumentRect);
         }
+
+        const long k_MaxTextureSetBytes = 2L << 30;
 
         static NativeArray<Color32> PadImageToSize(NativeArray<Color32> image, Vector2Int imageSize, Vector2Int paddedSize)
         {
@@ -195,16 +212,70 @@ namespace UnityEditor.U2D.PSD
             return padded;
         }
 
-        static void AddTextureSetLayer(AssetImportContext ctx, List<TextureSet.Layer> destinationLayers, Rect documentRect, string textureName,
-            Texture2D texture, Texture2D thumbnail)
+        readonly struct GeneratedTexture
         {
-            texture.name = textureName;
-            destinationLayers.Add(new TextureSet.Layer()
+            public readonly List<TextureSet.Layer> DestinationLayers;
+            public readonly string Name;
+            public readonly Texture2D Texture;
+            public readonly Texture2D Thumbnail;
+
+            public GeneratedTexture(List<TextureSet.Layer> destinationLayers, string name, Texture2D texture, Texture2D thumbnail)
             {
-                DocumentRect = documentRect,
-                Texture = texture,
-            });
-            ctx.AddObjectToAsset(textureName, texture, thumbnail);
+                DestinationLayers = destinationLayers;
+                Name = name;
+                Texture = texture;
+                Thumbnail = thumbnail;
+            }
+        }
+
+        static bool ValidateTextureSetSize(AssetImportContext ctx, List<GeneratedTexture> generatedTextures)
+        {
+            long textureSetBytes = 0;
+            foreach (GeneratedTexture generatedTexture in generatedTextures)
+            {
+                Texture2D texture = generatedTexture.Texture;
+                textureSetBytes += GraphicsFormatUtility.ComputeMipChainSize(texture.width, texture.height, texture.graphicsFormat, texture.mipmapCount);
+            }
+
+            if (textureSetBytes <= k_MaxTextureSetBytes)
+            {
+                return true;
+            }
+
+            GeneratedTexture lastTexture = generatedTextures[^1];
+            ctx.LogImportError(
+                $"Texture sets can contain at most [{k_MaxTextureSetBytes / (1024 * 1024)}] MB of texture data. " +
+                $"The textures of texture set [{ctx.assetPath}] total [{textureSetBytes / (1024 * 1024)}] MB up to and including texture [{lastTexture.Name}]. " +
+                $"Texture [{lastTexture.Name}] has size [{lastTexture.Texture.width}x{lastTexture.Texture.height}] and format [{lastTexture.Texture.graphicsFormat}]. " +
+                "The importer added no textures.");
+            return false;
+        }
+
+        static void DestroyGeneratedTextures(List<GeneratedTexture> generatedTextures)
+        {
+            foreach (GeneratedTexture generatedTexture in generatedTextures)
+            {
+                UnityEngine.Object.DestroyImmediate(generatedTexture.Texture);
+                if (generatedTexture.Thumbnail != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(generatedTexture.Thumbnail);
+                }
+            }
+            generatedTextures.Clear();
+        }
+
+        static void AddGeneratedTexturesToTextureSet(AssetImportContext ctx, List<GeneratedTexture> generatedTextures, Rect documentRect)
+        {
+            foreach (GeneratedTexture generatedTexture in generatedTextures)
+            {
+                generatedTexture.Texture.name = generatedTexture.Name;
+                generatedTexture.DestinationLayers.Add(new TextureSet.Layer()
+                {
+                    DocumentRect = documentRect,
+                    Texture = generatedTexture.Texture,
+                });
+                ctx.AddObjectToAsset(generatedTexture.Name, generatedTexture.Texture, generatedTexture.Thumbnail);
+            }
         }
 
         // Helper method to recursively find layers/groups with the "OUT_" or "MASK_" prefix
